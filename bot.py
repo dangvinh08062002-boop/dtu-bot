@@ -185,4 +185,256 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             db["track_mon"].pop(chat_id, None)
             msg = "✅ Đã hủy tất cả theo dõi Môn học."
         elif data == "cancel_room":
-            db["track_room"].
+            db["track_room"].pop(chat_id, None)
+            msg = "✅ Đã hủy thông báo Phòng học/Online 20:00."
+        else:
+            db["track_gv"].pop(chat_id, None)
+            db["track_mon"].pop(chat_id, None)
+            db["track_room"].pop(chat_id, None)
+            msg = "✅ Đã hủy TẤT CẢ các lệnh theo dõi."
+        save_db(db)
+        await query.edit_message_text(msg, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Menu chính", callback_data="back_home")]]))
+
+    elif data.startswith("chk_gv|"):
+        _, cid, gv_idx = data.split("|")
+        classes = parse_course_classes(cid)
+        gvs = sorted(list({c["giang_vien"] for c in classes}))
+        chosen_gv = gvs[int(gv_idx)]
+        matched = [c for c in classes if c["giang_vien"] == chosen_gv]
+
+        lines = [f"📋 **Kết quả cho GV: {chosen_gv}**\n(Bấm vào mã lớp để tự động copy)\n"]
+        for c in matched:
+            lines.append(
+                f"• Lớp: **{c['ten_lop']}**\n"
+                f"  Mã ĐK: `{c['ma_dk']}`\n"
+                f"  Còn lại: **{c['so_cho_raw']}** chỗ\n"
+                f"  Phòng/ĐĐ: {c['phong']} ({c['dia_diem']})\n"
+            )
+        await query.edit_message_text(
+            "\n".join(lines),
+            parse_mode="Markdown",
+            reply_markup=register_keyboard()
+        )
+
+    elif data.startswith("trk_gv|"):
+        _, cid, course_code, gv_idx = data.split("|")
+        classes = parse_course_classes(cid)
+        gvs = sorted(list({c["giang_vien"] for c in classes}))
+        chosen_gv = gvs[int(gv_idx)]
+        last_state = {c["ma_dk"]: c["so_cho"] for c in classes if c["giang_vien"] == chosen_gv}
+
+        db["track_gv"].setdefault(chat_id, [])
+        db["track_gv"][chat_id] = [x for x in db["track_gv"][chat_id] if not (x["course"] == course_code and x["gv"] == chosen_gv)]
+        db["track_gv"][chat_id].append({
+            "course": course_code,
+            "course_id": cid,
+            "gv": chosen_gv,
+            "last_state": last_state
+        })
+        save_db(db)
+        await query.edit_message_text(
+            f"✅ Đang **Theo dõi Giảng viên**\n• Môn: `{course_code}`\n• GV: **{chosen_gv}**\n\n"
+            f"Chỉ cần số chỗ tăng/giảm, bot sẽ báo ngay cho bạn!",
+            parse_mode="Markdown",
+            reply_markup=register_keyboard()
+        )
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    mode = context.user_data.get("mode")
+    if not mode:
+        await start(update, context)
+        return
+
+    raw_input = normalize_code(update.message.text)
+    chat_id = str(update.message.chat_id)
+    db = load_db()
+
+    msg_wait = await update.message.reply_text("⏳ Đang lấy dữ liệu từ hệ thống DTU...")
+    cid = get_course_id(raw_input, db)
+    if not cid:
+        await msg_wait.edit_text(f"❌ Không tìm thấy môn `{raw_input}` trên hệ thống DTU. Vui lòng kiểm tra lại mã môn!", parse_mode="Markdown")
+        return
+
+    classes = parse_course_classes(cid)
+    if not classes:
+        await msg_wait.edit_text(f"⚠️ Môn `{raw_input}` hiện chưa có lịch lớp học trong học kỳ này.", parse_mode="Markdown")
+        return
+
+    gvs = sorted(list({c["giang_vien"] for c in classes}))
+
+    if mode == "check":
+        kb = [[InlineKeyboardButton(gv, callback_data=f"chk_gv|{cid}|{i}")] for i, gv in enumerate(gvs)]
+        await msg_wait.edit_text(f"👨‍🏫 Chọn Giảng viên môn `{raw_input}` để xem số chỗ:", reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
+
+    elif mode == "track_gv":
+        kb = [[InlineKeyboardButton(gv, callback_data=f"trk_gv|{cid}|{raw_input}|{i}")] for i, gv in enumerate(gvs)]
+        await msg_wait.edit_text(f"👀 Chọn Giảng viên môn `{raw_input}` bạn muốn **theo dõi liên tục**:", reply_markup=InlineKeyboardMarkup(kb), parse_mode="Markdown")
+
+    elif mode == "track_mon":
+        filter_lop = raw_input if len(raw_input) > 7 else None
+        base_course = re.match(r"([A-Z]{2,5}\d{3})", raw_input).group(1) if filter_lop else raw_input
+        if filter_lop:
+            last_state = {c["ma_dk"]: c["so_cho"] for c in classes if normalize_code(c["ma_dk"]) == filter_lop}
+        else:
+            last_state = {c["ma_dk"]: c["so_cho"] for c in classes}
+
+        db["track_mon"].setdefault(chat_id, [])
+        db["track_mon"][chat_id].append({
+            "course": base_course,
+            "course_id": cid,
+            "filter_lop": filter_lop,
+            "last_state": last_state
+        })
+        save_db(db)
+        await msg_wait.edit_text(
+            f"✅ Đang **Theo dõi Môn học** `{raw_input}`.\n"
+            f"(Nếu trùng với Giảng viên bạn đã theo dõi ở mục 2, bot sẽ ưu tiên báo mục 2 và bỏ qua lặp lại ở mục 3).",
+            parse_mode="Markdown"
+        )
+
+    elif mode == "room":
+        last_rooms = {c["ma_dk"]: f"{c['phong']} | {c['dia_diem']}" for c in classes}
+        db["track_room"].setdefault(chat_id, [])
+        db["track_room"][chat_id] = [x for x in db["track_room"][chat_id] if x["course"] != raw_input]
+        db["track_room"][chat_id].append({
+            "course": raw_input,
+            "course_id": cid,
+            "last_rooms": last_rooms
+        })
+        save_db(db)
+        await msg_wait.edit_text(
+            f"✅ Đã bật thông báo **Phòng học / Online** lúc **20:00 (GMT+7)** hàng ngày cho môn `{raw_input}`.\n"
+            f"Nếu không có gì thay đổi, bot sẽ nhắn: *Yên tâm đi học nhé bạn*.",
+            parse_mode="Markdown"
+        )
+
+    context.user_data["mode"] = None
+
+# ================= TÁC VỤ CHẠY NGẦM (MỤC 2, 3, 4) =================
+async def monitor_seats_job(context: ContextTypes.DEFAULT_TYPE):
+    db = load_db()
+    course_cache_now = {}
+
+    def fetch_once(cid):
+        if cid not in course_cache_now:
+            course_cache_now[cid] = parse_course_classes(cid)
+        return course_cache_now[cid]
+
+    changed_db = False
+
+    all_chats = set(list(db["track_gv"].keys()) + list(db["track_mon"].keys()))
+    for chat_id in all_chats:
+        notified_lops = set()
+
+        for item in db["track_gv"].get(chat_id, []):
+            classes = fetch_once(item["course_id"])
+            for c in classes:
+                if c["giang_vien"] != item["gv"]:
+                    continue
+                ma_dk = c["ma_dk"]
+                old_cho = item["last_state"].get(ma_dk, c["so_cho"])
+                new_cho = c["so_cho"]
+                if new_cho != old_cho:
+                    item["last_state"][ma_dk] = new_cho
+                    notified_lops.add(ma_dk)
+                    changed_db = True
+                    diff = "TĂNG 🟢" if new_cho > old_cho else "GIẢM 🔴"
+                    text = (
+                        f"🔔 **[BIẾN ĐỘNG GIẢNG VIÊN - MỤC 2]**\n"
+                        f"• Môn: `{item['course']}` | Lớp: **{c['ten_lop']}**\n"
+                        f"• GV: **{item['gv']}**\n"
+                        f"• Mã ĐK: `{ma_dk}`\n"
+                        f"• Số chỗ: **{old_cho} ➡️ {new_cho}** ({diff})"
+                    )
+                    try:
+                        await context.bot.send_message(chat_id=int(chat_id), text=text, parse_mode="Markdown", reply_markup=register_keyboard())
+                    except Exception:
+                        pass
+
+        for item in db["track_mon"].get(chat_id, []):
+            classes = fetch_once(item["course_id"])
+            for c in classes:
+                ma_dk = c["ma_dk"]
+                if item.get("filter_lop") and normalize_code(ma_dk) != item["filter_lop"]:
+                    continue
+                old_cho = item["last_state"].get(ma_dk, c["so_cho"])
+                new_cho = c["so_cho"]
+                if new_cho != old_cho:
+                    item["last_state"][ma_dk] = new_cho
+                    changed_db = True
+                    if ma_dk in notified_lops:
+                        continue
+                    diff = "TĂNG 🟢" if new_cho > old_cho else "GIẢM 🔴"
+                    text = (
+                        f"📢 **[BIẾN ĐỘNG MÔN HỌC - MỤC 3]**\n"
+                        f"• Môn: `{item['course']}` | Lớp: **{c['ten_lop']}**\n"
+                        f"• GV: {c['giang_vien']}\n"
+                        f"• Mã ĐK: `{ma_dk}`\n"
+                        f"• Số chỗ: **{old_cho} ➡️ {new_cho}** ({diff})"
+                    )
+                    try:
+                        await context.bot.send_message(chat_id=int(chat_id), text=text, parse_mode="Markdown", reply_markup=register_keyboard())
+                    except Exception:
+                        pass
+
+    if changed_db:
+        save_db(db)
+
+async def daily_room_check_job(context: ContextTypes.DEFAULT_TYPE):
+    db = load_db()
+    for chat_id, items in db.get("track_room", {}).items():
+        changes = []
+        for item in items:
+            classes = parse_course_classes(item["course_id"])
+            for c in classes:
+                ma_dk = c["ma_dk"]
+                new_info = f"{c['phong']} | {c['dia_diem']}"
+                old_info = item["last_rooms"].get(ma_dk)
+                if old_info and old_info != new_info:
+                    changes.append(
+                        f"• Lớp **{c['ten_lop']}** (`{ma_dk}`):\n"
+                        f"  Cũ: {old_info}\n"
+                        f"  Mới: **{new_info}**"
+                    )
+                    item["last_rooms"][ma_dk] = new_info
+        if changes:
+            text = "⚠️ **THÔNG BÁO THAY ĐỔI PHÒNG HỌC / ONLINE:**\n\n" + "\n\n".join(changes)
+            save_db(db)
+        else:
+            text = "Yên tâm đi học nhé bạn 😊 (Không có thay đổi phòng học/online nào cho ngày mai)."
+        try:
+            await context.bot.send_message(chat_id=int(chat_id), text=text, parse_mode="Markdown")
+        except Exception:
+            pass
+
+# ================= KHỞI ĐỘNG BOT =================
+async def run_bot():
+    app = Application.builder().token(TOKEN).connect_timeout(30).read_timeout(30).write_timeout(30).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(handle_callback))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+
+    app.job_queue.run_repeating(monitor_seats_job, interval=CHECK_INTERVAL, first=15)
+
+    vn_20h = datetime.time(hour=13, minute=0, second=0, tzinfo=datetime.timezone.utc)
+    app.job_queue.run_daily(daily_room_check_job, time=vn_20h)
+
+    print("Bot đã khởi động thành công!")
+    await app.initialize()
+    await app.start()
+    await app.updater.start_polling()
+
+    # Tự chạy trong 5 tiếng 50 phút rồi tắt sạch để GitHub Actions nối phiên mới
+    max_runtime = 5 * 3600 + 50 * 60
+    try:
+        await asyncio.sleep(max_runtime)
+    except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
+        pass
+    finally:
+        await app.updater.stop()
+        await app.stop()
+        await app.shutdown()
+        print("Đã kết thúc phiên chạy an toàn.")
+
+if __name__ == "__main__":
+    asyncio.run(run_bot())
