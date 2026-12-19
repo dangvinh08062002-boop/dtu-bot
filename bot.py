@@ -181,6 +181,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["mode"] = "room"
         await query.edit_message_text("🏫 Nhập **Mã môn** bạn muốn nhận báo cáo Phòng học / Online lúc 20:00 mỗi tối (ví dụ: `ACC201`):", parse_mode="Markdown")
     elif data == "menu_cancel":
+        elif data == "menu_cancel":
         kb = [
             [InlineKeyboardButton("Hủy Theo dõi Giảng viên", callback_data="cancel_gv")],
             [InlineKeyboardButton("Hủy Theo dõi Môn học", callback_data="cancel_mon")],
+            [InlineKeyboardButton("Hủy Thông báo Phòng/Online", callback_data="cancel_room")],
+            [InlineKeyboardButton("❌ Hủy TẤT CẢ", callback_data="cancel_all")],
+            [InlineKeyboardButton("⬅️ Quay lại", callback_data="back_home")],
+        ]
+        await query.edit_message_text("Bạn muốn hủy mục theo dõi nào?", reply_markup=InlineKeyboardMarkup(kb))
