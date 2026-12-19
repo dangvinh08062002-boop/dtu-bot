@@ -2,12 +2,20 @@ name: DTU Bot
 
 on:
   schedule:
-    - cron: '*/5 * * * *' # Chạy mỗi 5 phút
-  workflow_dispatch:       # Cho phép bấm chạy tay để test
+    - cron: '0 */6 * * *' # Tự động chạy lại mỗi 6 tiếng
+  workflow_dispatch:       # Cho phép bấm chạy tay
+
+permissions:
+  contents: write          # Cho phép bot tự lưu file bot_data.json về repo
+
+concurrency:
+  group: dtu-bot-runner
+  cancel-in-progress: false # Chặn 2 bản bot chạy đè lên nhau
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 355   # Tối đa 5 tiếng 55 phút
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -24,3 +32,14 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
         run: python bot.py
+
+      - name: Save bot_data.json
+        if: always()
+        run: |
+          if [ -f bot_data.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add bot_data.json
+            git diff --staged --quiet || git commit -m "Auto-update bot_data.json"
+            git push
+          fi
